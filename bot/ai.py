@@ -11,11 +11,17 @@ from google.genai import types
 log = logging.getLogger(__name__)
 
 
+class QuotaError(RuntimeError):
+    pass
+
+
 class Gemini:
-    def __init__(self, api_key: str, text_model: str, image_model: str):
+    def __init__(self, api_key: str, text_model: str, image_model: str, fallback_models: list | None = None):
         self.client = genai.Client(api_key=api_key)
         self.text_model = text_model
         self.image_model = image_model
+        self.fallback_models = fallback_models or []
+        self.calls = 0  # nechta so'rov yuborildi (log uchun)
 
     async def text(
         self,
@@ -24,7 +30,8 @@ class Gemini:
         search: bool = False,
         url_context: bool = False,
         temperature: float = 0.7,
-        retries: int = 3,
+        retries: int = 2,
+        model: Optional[str] = None,
     ) -> tuple[str, list[dict]]:
         """Matn qaytaradi va (agar qidiruv yoqilgan bo'lsa) foydalanilgan manbalar ro'yxatini."""
         tools = []
@@ -37,18 +44,24 @@ class Gemini:
             temperature=temperature,
             tools=tools or None,
         )
+        chain = [model or self.text_model] + [m for m in self.fallback_models if m != (model or self.text_model)]
         last_err: Exception | None = None
-        for attempt in range(retries):
-            try:
-                resp = await self.client.aio.models.generate_content(
-                    model=self.text_model, contents=prompt, config=cfg
-                )
-                return (resp.text or "").strip(), _grounding_sources(resp)
-            except Exception as e:  # tarmoq / limit xatolari
-                last_err = e
-                log.warning("Gemini text error (attempt %s): %s", attempt + 1, e)
-                await asyncio.sleep(5 * (attempt + 1))
-        raise RuntimeError(f"Gemini javob bermadi: {last_err}")
+        for m in chain:
+            for attempt in range(retries):
+                try:
+                    self.calls += 1
+                    resp = await self.client.aio.models.generate_content(model=m, contents=prompt, config=cfg)
+                    return (resp.text or "").strip(), _grounding_sources(resp)
+                except Exception as e:
+                    last_err = e
+                    msg = str(e)
+                    log.warning("Gemini %s error (attempt %s): %s", m, attempt + 1, msg[:300])
+                    if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "404" in msg or "NOT_FOUND" in msg:
+                        break  # bu modelda limit tugagan / yo'q — keyingi modelga o'tamiz
+                    await asyncio.sleep(5 * (attempt + 1))
+        if last_err and ("429" in str(last_err) or "RESOURCE_EXHAUSTED" in str(last_err)):
+            raise QuotaError("Gemini bepul kunlik limiti tugadi")
+        raise RuntimeError(f"Gemini javob bermadi: {str(last_err)[:200]}")
 
     async def json(self, prompt: str, system: Optional[str] = None, **kw) -> tuple[Any, list[dict]]:
         raw, sources = await self.text(prompt, system=system, **kw)

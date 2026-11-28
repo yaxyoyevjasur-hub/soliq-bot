@@ -55,9 +55,16 @@ class Config:
 
     gemini_api_key: str = field(default_factory=lambda: os.getenv("GEMINI_API_KEY", "").strip())
     text_model: str = field(default_factory=lambda: os.getenv("GEMINI_TEXT_MODEL", "gemini-3.5-flash").strip())
+    # Sifat nazorati va yangilik tanlash uchun alohida model (bepul kunlik limit har model uchun alohida)
+    qc_model: str = field(default_factory=lambda: os.getenv("GEMINI_QC_MODEL", "gemini-3.1-flash-lite").strip())
+    # Limit tugasa navbatdagi bepul modellar
+    fallback_models: list = field(default_factory=lambda: [m.strip() for m in os.getenv(
+        "GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3.5-flash").split(",") if m.strip()])
+    # Google qidiruvi pullik (bepul limit 0) — sukut bo'yicha o'chiq, rasmiy saytlar to'g'ridan-to'g'ri o'qiladi
+    use_google_search: bool = field(default_factory=lambda: _bool("USE_GOOGLE_SEARCH", False))
     image_model: str = field(default_factory=lambda: os.getenv("GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image").strip())
     # auto = Gemini rasm (kvota bo'lsa), bo'lmasa bepul muqova; cover = faqat muqova; off = rasmsiz
-    image_mode: str = field(default_factory=lambda: os.getenv("IMAGE_MODE", "auto").strip().lower())
+    image_mode: str = field(default_factory=lambda: os.getenv("IMAGE_MODE", "cover").strip().lower())
 
     timezone: str = field(default_factory=lambda: os.getenv("TIMEZONE", "Asia/Tashkent").strip())
     review_time: time = field(default_factory=lambda: _time("REVIEW_TIME", "17:00"))

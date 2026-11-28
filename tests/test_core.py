@@ -93,6 +93,10 @@ def make_pipeline():
     async def no_net(*a, **k):
         return None
     p._get = no_net
+
+    async def links(report=None):
+        return [{"title": "ЯТТлар учун енгиллик", "url": "https://soliq.uz/press/news/1"}]
+    p.listing_links = links
     return p, store
 
 
@@ -114,6 +118,51 @@ def test_used_news_skipped():
         assert False, "should fail"
     except RuntimeError as e:
         assert "topilmadi" in str(e)
+
+
+def test_no_sources_gives_clear_error():
+    p, store = make_pipeline()
+
+    async def none(report=None):
+        return []
+    p.listing_links = none
+    try:
+        asyncio.run(p.generate())
+        assert False
+    except RuntimeError as e:
+        assert "/sources" in str(e)
+
+
+def test_quota_falls_back_to_next_model():
+    from bot.ai import Gemini, QuotaError
+
+    class Resp:
+        text = "OK"
+        candidates = []
+
+    class Models:
+        def __init__(self):
+            self.seen = []
+
+        async def generate_content(self, model, contents, config):
+            self.seen.append(model)
+            if model == "a":
+                raise Exception("429 RESOURCE_EXHAUSTED")
+            return Resp()
+
+    g = Gemini.__new__(Gemini)
+    g.text_model, g.fallback_models, g.calls = "a", ["b"], 0
+    models = Models()
+    g.client = type("C", (), {"aio": type("A", (), {"models": models})()})()
+    out, _ = asyncio.run(g.text("hi"))
+    assert out == "OK" and models.seen == ["a", "b"]
+
+    g.fallback_models = []
+    try:
+        asyncio.run(g.text("hi"))
+        assert False
+    except QuotaError:
+        pass
 
 
 def test_storage_one_active_draft_per_day():

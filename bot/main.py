@@ -17,7 +17,7 @@ from telegram.ext import (
 )
 
 from . import formatting as fmt
-from .ai import Gemini
+from .ai import Gemini, QuotaError
 from .config import Config
 from .pipeline import Pipeline
 from .storage import Storage
@@ -131,6 +131,10 @@ async def prepare_draft(app: Application, exclude_urls: set[str] | None = None) 
     async with gen_lock:
         try:
             draft = await pipeline.generate(exclude_urls=exclude_urls)
+        except QuotaError:
+            log.exception("quota")
+            await notify_admin(app, "❗️ Gemini'нинг бепул кунлик лимити тугади. Лимит ҳар куни янгиланади (Тошкент вақти билан тахминан 13:00 да), кейин /test билан қайта уриниб кўринг.")
+            return
         except Exception as e:
             log.exception("generate failed")
             await notify_admin(app, f"❗️ Бугунги постни тайёрлаб бўлмади: {e}\n/test буйруғи билан қайта уриниб кўринг.")
@@ -188,7 +192,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "Буйруқлар:\n"
         "/test — ҳозироқ қоралама тайёрлаш\n"
         "/status — бугунги ҳолат\n"
-        "/publish — бугунги постни ҳозир каналга чиқариш"
+        "/publish — бугунги постни ҳозир каналга чиқариш\n"
+        "/sources — манба сайтлар очилаётганини текшириш"
     )
 
 
@@ -209,6 +214,21 @@ async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(
         f"Бугун: {st}\nҚоралама: {cfg.review_time:%H:%M}, чиқариш: {cfg.publish_time:%H:%M} ({cfg.timezone})"
     )
+
+
+async def cmd_sources(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_admin(update):
+        return
+    await update.message.reply_text("🔎 Манбалар текширилмоқда...")
+    report: dict = {}
+    links = await pipeline.listing_links(report)
+    lines = []
+    for page, n in report.items():
+        lines.append(f"{'❌' if n is None else '✅'} {page} — {'очилмади' if n is None else f'{n} та ҳавола'}")
+    lines.append(f"\nЖами: {len(links)} та янгилик ҳаволаси")
+    for l in links[:5]:
+        lines.append(f"• {l['title'][:90]}")
+    await update.message.reply_text("\n".join(lines), link_preview_options=NO_PREVIEW)
 
 
 async def cmd_publish(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -291,13 +311,14 @@ def main() -> None:
     if problems:
         print("Sozlamalar to'liq emas: " + ", ".join(problems) + ". .env faylini to'ldiring.", file=sys.stderr)
         sys.exit(1)
-    pipeline = Pipeline(cfg, store, Gemini(cfg.gemini_api_key, cfg.text_model, cfg.image_model))
+    pipeline = Pipeline(cfg, store, Gemini(cfg.gemini_api_key, cfg.text_model, cfg.image_model, cfg.fallback_models))
 
     app = Application.builder().token(cfg.bot_token).build()
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("test", cmd_test))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("publish", cmd_publish))
+    app.add_handler(CommandHandler("sources", cmd_sources))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE, on_text))
     app.add_error_handler(on_error)

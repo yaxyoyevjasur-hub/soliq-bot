@@ -13,7 +13,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from . import formatting as fmt
-from .ai import Gemini
+from .ai import Gemini, QuotaError
 from .cover import make_cover
 from .config import OFFICIAL_DOMAINS, SOURCE_PAGES, Config
 from .storage import Storage
@@ -22,8 +22,8 @@ log = logging.getLogger(__name__)
 
 STYLE_PATH = Path(__file__).resolve().parent.parent / "prompts" / "style.md"
 HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; SoliqNewsBot/1.0)"}
-MAX_WRITE_ATTEMPTS = 3
-MAX_CANDIDATES_TRIED = 3
+MAX_WRITE_ATTEMPTS = 2
+MAX_CANDIDATES_TRIED = 2
 
 
 @dataclass
@@ -92,13 +92,16 @@ class Pipeline:
         text = re.sub(r"\n\s*\n+", "\n", main.get_text("\n", strip=True))
         return text[:limit]
 
-    async def listing_links(self) -> list[dict]:
+    async def listing_links(self, report: Optional[dict] = None) -> list[dict]:
         """Rasmiy saytlarning yangiliklar sahifalaridan havolalar."""
         found: dict[str, str] = {}
         for page in SOURCE_PAGES:
             r = await self._get(page)
+            if report is not None:
+                report[page] = 0 if r else None
             if not r:
                 continue
+            before = len(found)
             soup = BeautifulSoup(r.text, "html.parser")
             for a in soup.find_all("a", href=True):
                 title = " ".join(a.get_text(" ", strip=True).split())
@@ -107,6 +110,8 @@ class Pipeline:
                 url = urljoin(str(r.url), a["href"]).split("#")[0]
                 if is_official(url) and url not in found:
                     found[url] = title
+            if report is not None:
+                report[page] = len(found) - before
         return [{"title": t, "url": u} for u, t in list(found.items())[:60]]
 
     async def _resolve(self, uri: str) -> Optional[str]:
@@ -124,7 +129,7 @@ class Pipeline:
         used_block = "\n".join(f"- {t}" for t in used) or "(yo'q)"
         prompt = f"""Bugun {today.isoformat()}. Siz O'zbekiston soliq va buxgalteriya yangiliklarini kuzatuvchi tahlilchisiz.
 
-Vazifa: {since.isoformat()} dan keyin e'lon qilingan, O'zbekistondagi soliq va buxgalteriya sohasidagi yangiliklar va o'zgarishlarni Google qidiruvi orqali toping.
+Vazifa: {since.isoformat()} dan keyin e'lon qilingan, O'zbekistondagi soliq va buxgalteriya sohasidagi yangiliklar va o'zgarishlarni toping.
 Faqat rasmiy manbalar: {", ".join(OFFICIAL_DOMAINS)}.
 Ustuvorlik: soliq imtiyozlari, yengilliklar, stavkalar pasayishi, muddatlar uzaytirilishi, jarimalardan ozod qilish, tadbirkorlar uchun yangi qulayliklar. Keyin — muhim yangi tartiblar va hisobot o'zgarishlari.
 
@@ -137,17 +142,20 @@ Avval yozilgan mavzular (TAKRORLAMANG):
 Javobni FAQAT JSON massiv ko'rinishida qaytaring (8 tagacha element), boshqa matnsiz:
 [{{"title": "...", "url": "rasmiy saytdagi aniq maqola havolasi", "date": "YYYY-MM-DD", "summary": "2-3 gap, aniq raqamlar bilan", "category": "imtiyoz|yengillik|o'zgarish", "score": 1-10}}]
 score — kanal o'quvchilari (tadbirkor, buxgalter) uchun qiziqarlilik va imtiyoz/yengillikka aloqadorlik bahosi."""
-        searched = True
-        try:
-            items, sources = await self.ai.json(prompt, search=True, temperature=0.3, retries=2)
-        except Exception as e:
-            # Google qidiruvi ishlamasa (masalan, kvota yo'q) — faqat saytlardan yig'ilgan havolalardan tanlaymiz
-            if not links:
-                raise RuntimeError(f"Google qidiruvi ishlamadi va rasmiy saytlarni o'qib bo'lmadi: {e}")
-            log.warning("google_search unavailable, falling back to listing links: %s", e)
-            searched = False
-            prompt += "\n\nMUHIM: internet qidiruvi yo'q. FAQAT yuqoridagi ro'yxatdagi havolalardan tanlang, url ni aynan ko'chiring."
-            items, sources = await self.ai.json(prompt, temperature=0.3)
+        searched = self.cfg.use_google_search
+        if not searched and not links:
+            raise RuntimeError("Rasmiy saytlardan (soliq.uz, lex.uz, mf.uz) yangiliklar ro'yxatini o'qib bo'lmadi. /sources bilan tekshiring.")
+        if searched:
+            try:
+                items, sources = await self.ai.json(prompt, search=True, temperature=0.3, retries=1)
+            except Exception as e:
+                if not links:
+                    raise
+                log.warning("google_search unavailable, falling back to listing links: %s", e)
+                searched = False
+        if not searched:
+            prompt += "\n\nMUHIM: FAQAT yuqoridagi ro'yxatdagi havolalardan tanlang, url ni aynan ko'chiring. Sanasi noma'lum bo'lsa, eng yangi ko'ringanlarini tanlang."
+            items, sources = await self.ai.json(prompt, temperature=0.3, model=self.cfg.qc_model)
         allowed = {l["url"] for l in links}
         if isinstance(items, dict):
             items = items.get("items") or items.get("news") or [items]
@@ -228,11 +236,13 @@ Post:
 FAQAT JSON qaytaring: {{"approved": true/false, "issues": ["aniq kamchilik 1", ...]}}
 Kichik uslubiy injiqliklar uchun rad etmang; faqat jiddiy kamchiliklarni yozing."""
         try:
-            res, _ = await self.ai.json(prompt, url_context=not article, temperature=0.1)
+            res, _ = await self.ai.json(prompt, url_context=not article, temperature=0.1, model=self.cfg.qc_model)
             if not res.get("approved", False):
                 issues.extend(str(i) for i in res.get("issues", []) if i)
                 if not res.get("issues"):
                     issues.append("Muharrir postni rad etdi.")
+        except QuotaError:
+            raise
         except Exception as e:
             log.warning("QC parse error: %s", e)
             issues.append("Sifat nazorati javobini o'qib bo'lmadi.")
