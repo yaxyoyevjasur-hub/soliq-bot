@@ -106,7 +106,7 @@ def test_generate_flow_with_qc_retry():
     assert d.news["url"] == "https://soliq.uz/press/news/1"
     assert d.qc_notes == []
     assert "<b>📢 ЯТТлар учун солиқ енгиллиги</b>" in d.post_html
-    assert "instagram.com/jasur_Gayrativich_" in d.post_html
+    assert "instagram.com/jasur_gayratovich_" in d.post_html
     assert p.ai.writes == 2
 
 
