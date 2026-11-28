@@ -72,7 +72,7 @@ class Config:
     auto_publish_if_no_answer: bool = field(default_factory=lambda: _bool("AUTO_PUBLISH_IF_NO_ANSWER", False))
 
     post_script: str = field(default_factory=lambda: os.getenv("POST_SCRIPT", "cyrillic").strip().lower())
-    instagram_url: str = field(default_factory=lambda: os.getenv("INSTAGRAM_URL", "https://instagram.com/jasur_Gayrativich_").strip())
+    instagram_url: str = field(default_factory=lambda: os.getenv("INSTAGRAM_URL", "https://www.instagram.com/jasur_gayratovich_").strip())
     telegram_profile_url: str = field(default_factory=lambda: os.getenv("TELEGRAM_PROFILE_URL", "https://t.me/Jasur_Gayratovich").strip())
 
     db_path: str = field(default_factory=lambda: os.getenv("DB_PATH", "data/bot.sqlite3").strip())

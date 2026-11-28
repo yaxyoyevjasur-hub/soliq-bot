@@ -38,7 +38,7 @@ def test_table_detection():
 
 def test_footer_added_once():
     body = CYR_BODY + "\nInstagram: https://instagram.com/x"
-    out = fmt.with_footer(body, "https://instagram.com/jasur_Gayrativich_", "https://t.me/Jasur_Gayratovich")
+    out = fmt.with_footer(body, "https://www.instagram.com/jasur_gayratovich_", "https://t.me/Jasur_Gayratovich")
     assert out.count("Instagram") == 1
     assert out.endswith('<a href="https://t.me/Jasur_Gayratovich">Telegram</a>')
     assert "Jasur_Gayratovich_Soliq" not in out
