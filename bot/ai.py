@@ -17,7 +17,11 @@ class QuotaError(RuntimeError):
 
 class Gemini:
     def __init__(self, api_key: str, text_model: str, image_model: str, fallback_models: list | None = None):
-        self.client = genai.Client(api_key=api_key)
+        # SDK ichidagi uzoq qayta urinishlarni o'chiramiz va vaqt chegarasini qo'yamiz (o'zimiz boshqaramiz)
+        self.client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=120_000, retry_options=types.HttpRetryOptions(attempts=1)),
+        )
         self.text_model = text_model
         self.image_model = image_model
         self.fallback_models = fallback_models or []
@@ -50,13 +54,16 @@ class Gemini:
             for attempt in range(retries):
                 try:
                     self.calls += 1
-                    resp = await self.client.aio.models.generate_content(model=m, contents=prompt, config=cfg)
+                    resp = await asyncio.wait_for(
+                        self.client.aio.models.generate_content(model=m, contents=prompt, config=cfg), 150
+                    )
                     return (resp.text or "").strip(), _grounding_sources(resp)
                 except Exception as e:
                     last_err = e
                     msg = str(e)
                     log.warning("Gemini %s error (attempt %s): %s", m, attempt + 1, msg[:300])
-                    if "429" in msg or "RESOURCE_EXHAUSTED" in msg or "404" in msg or "NOT_FOUND" in msg:
+                    if any(k in msg for k in ("429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND", "503", "UNAVAILABLE")) \
+                            or isinstance(e, asyncio.TimeoutError):
                         break  # bu modelda limit tugagan / yo'q — keyingi modelga o'tamiz
                     await asyncio.sleep(5 * (attempt + 1))
         if last_err and ("429" in str(last_err) or "RESOURCE_EXHAUSTED" in str(last_err)):
